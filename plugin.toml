@@ -1,0 +1,24 @@
+id = "lyrics"
+name = "Lyrics"
+version = "0.1.0"
+api = "1.3"
+min_popamp = "1.4.0"
+kind = "panel"
+description = "Local UTF-8 lyrics beside the playing audio file: song.mp3 uses song.txt. No downloads. Use Reload after editing."
+
+[permissions]
+files = "read"
+
+[events]
+listen = [ "track", "state" ]
+
+[panel]
+file = "panel/panel.toml"
+title = "Lyrics"
+frame = true
+
+[[setting]]
+key = "debug"
+label = "Debug log (bounded history in this plug-in's state.json)"
+type = "bool"
+default = "false"

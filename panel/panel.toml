@@ -1,0 +1,30 @@
+size = [ 460, 330 ]
+resize_step = [ 10, 10 ]
+
+[words]
+texts = [ "title", "status" ]
+commands = [ "reload" ]
+lines = [ "lyrics" ]
+
+[[element]]
+type = "text"
+edges = [ 4, 3, "end-70", 19 ]
+text = "plugin:title"
+
+[[element]]
+type = "button"
+edges = [ "end-64", 2, "end-3", 21 ]
+label = "Reload"
+click = "plugin:reload"
+
+[[element]]
+type = "text"
+edges = [ 4, 23, "end-3", 39 ]
+text = "plugin:status"
+
+[[element]]
+type = "lines"
+edges = [ 4, 43, "end-3", "end-3" ]
+lines = "plugin:lyrics"
+align = "left"
+follow = false
