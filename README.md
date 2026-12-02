@@ -1,5 +1,5 @@
 # Lyrics for Popamp Plus
-A local-only lyrics panel using Popamp's native skin frame, snapping and docking. Requires a host with panel/event API 1.3, such as the reviewed **Popamp Plus 1.4.0 development snapshot `94b208e`**. Player 1.3.0 cannot load it.
+A local-only lyrics panel using Popamp's native skin frame, snapping and docking. **Requires the [Popamp](https://github.com/popamp/popamp) (Winamp clone) music player to function** — specifically a host with panel/event API 1.3, such as the reviewed **Popamp Plus 1.4.0 development snapshot `94b208e`** (Player 1.3.0 cannot load it).
 ## Sidecar convention
 Replace the audio extension with `.txt`, retaining the exact directory and filename base:
 - `02 Loser.mp3` → `02 Loser.txt`
