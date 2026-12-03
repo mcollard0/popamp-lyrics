@@ -12,8 +12,8 @@ pub const MAX_BYTES: usize = 256 * 1024;
 pub const DEBUG_ENTRIES: usize = 80;
 const HELP_WIDTH: usize = 55;
 
-/// Replace only the final extension, never use metadata or decode a bare path.
-pub fn sidecar_path( location: &str ) -> Result<String, String> {
+/// Finds same-base LRC and TXT sidecars, without using metadata or decoding a bare path.
+pub fn sidecar_paths( location: &str ) -> Result<(String, String), String> {
     let decoded;
     let path = if let Some( uri ) = location.strip_prefix( "file://" ) {
         let local = if uri.starts_with( '/' ) { uri } else if let Some( path ) = uri.strip_prefix( "localhost/" ) {
@@ -28,7 +28,18 @@ pub fn sidecar_path( location: &str ) -> Result<String, String> {
     if path.ends_with( '/' ) || path.contains( '\0' ) || Path::new( &path ).file_name().is_none() {
         return Err( "The track does not name a local audio file.".into() );
     }
-    Ok( Path::new( &path ).with_extension( "txt" ).to_string_lossy().into_owned() )
+    let path = Path::new( &path );
+    Ok( ( path.with_extension( "lrc" ).to_string_lossy().into_owned(), path.with_extension( "txt" ).to_string_lossy().into_owned() ) )
+}
+
+/// The preferred LRC path, for callers that need one sidecar path.
+pub fn sidecar_path( location: &str ) -> Result<String, String> {
+    sidecar_paths( location ).map( |( lrc, _ )| lrc )
+}
+
+fn is_missing( error: &str ) -> bool {
+    let lower = error.to_ascii_lowercase();
+    lower.contains( "no such file" ) || lower.contains( "not found" )
 }
 
 /// Keep every publication within the host's single-line text bound.
@@ -38,6 +49,46 @@ pub fn label( text: &str ) -> String {
 
 fn line( text: impl Into<String> ) -> Line {
     Line { text: text.into(), ..Line::default() }
+}
+
+/// Turns one LRC timestamp, without its square brackets, into milliseconds.
+fn lrc_timestamp( timestamp: &str ) -> Option<u64> {
+    let ( minutes, rest ) = timestamp.split_once( ':' )?;
+    let minutes = minutes.parse::<u64>().ok()?;
+    let ( seconds, fraction ) = match rest.split_once( '.' ).or_else( || rest.split_once( ':' ) ) {
+        Some( ( seconds, fraction ) ) => ( seconds, Some( fraction ) ),
+        None => ( rest, None ),
+    };
+    let seconds = seconds.parse::<u64>().ok()?;
+    if seconds >= 60 { return None; }
+    let millis = match fraction {
+        None => 0,
+        Some( fraction ) if ( 1..=3 ).contains( &fraction.len() ) && fraction.bytes().all( |byte| byte.is_ascii_digit() ) => {
+            let value = fraction.parse::<u64>().ok()?;
+            match fraction.len() {
+                1 => value * 100,
+                2 => value * 10,
+                _ => value,
+            }
+        }
+        _ => return None,
+    };
+    minutes.checked_mul( 60 )?.checked_add( seconds )?.checked_mul( 1000 )?.checked_add( millis )
+}
+
+/// Parses leading LRC timestamps. Multiple timestamps publish the same lyric
+/// at every time; a following section label or other bracket text stays literal.
+fn lrc_lines( text: &str ) -> Option<Vec<Line>> {
+    let mut rest = text;
+    let mut timestamps = Vec::new();
+    while let Some( open ) = rest.strip_prefix( '[' ) {
+        let Some( close ) = open.find( ']' ) else { break; };
+        let Some( timestamp ) = lrc_timestamp( &open[ ..close ] ) else { break; };
+        timestamps.push( timestamp );
+        rest = &open[ close + 1.. ];
+    }
+    if timestamps.is_empty() { return None; }
+    Some( timestamps.into_iter().map( |at_ms| Line { text: rest.into(), at_ms: Some( at_ms ), ..Line::default() } ).collect() )
 }
 
 fn help_lines( text: &str ) -> Vec<Line> {
@@ -75,7 +126,7 @@ fn unavailable( title: &str, status: &str, reason: &str, expected: Option<&str> 
         let chars: Vec<char> = path.chars().map( |c| if c.is_control() { ' ' } else { c } ).collect();
         lines.extend( chars.chunks( HELP_WIDTH ).map( |part| line( part.iter().collect::<String>() ) ) );
     }
-    lines.extend( [ line( "" ), line( "Save UTF-8 plain text beside the audio file." ), line( "Use the same filename base with .txt instead" ), line( "of the audio extension, not song.mp3.txt." ), line( "Example: 02 Loser.mp3 -> 02 Loser.txt" ), line( "Then press Reload, or play the song again." ) ] );
+    lines.extend( [ line( "" ), line( "Save UTF-8 text beside the audio file." ), line( "Use the same filename base with .lrc, or .txt" ), line( "when no LRC file exists; never song.mp3.txt." ), line( "Example: 02 Loser.mp3 -> 02 Loser.lrc" ), line( "Then press Reload, or play the song again." ) ] );
     View { title: label( title ), status: status.into(), lines, diagnostic: format!( "{status}: {}; expected={}", label( reason ), expected.unwrap_or( "(none)" ) ) }
 }
 
@@ -83,7 +134,7 @@ fn read_error( title: &str, path: &str, error: &str ) -> View {
     let lower = error.to_ascii_lowercase();
     if lower.contains( "not in the folders" ) || lower.contains( "permission denied" ) || lower.contains( "access denied" ) {
         unavailable( title, "Lyrics access denied", "Allow this music folder in Preferences > Plug-ins > Lyrics. Check filesystem permissions too.", Some( path ) )
-    } else if lower.contains( "no such file" ) || lower.contains( "not found" ) {
+    } else if is_missing( error ) {
         unavailable( title, "No Lyrics Found", "The sidecar is missing, or its folder is unavailable.", Some( path ) )
     } else {
         unavailable( title, "Cannot read lyrics", &format!( "Read failed: {error}" ), Some( path ) )
@@ -99,9 +150,11 @@ pub fn decode_lyrics( bytes: &[u8] ) -> Result<Vec<Line>, String> {
     if text.trim().is_empty() { return Ok( Vec::new() ); }
     let mut lines = Vec::new();
     for text in text.lines() {
-        if lines.len() == LINES_MAX { return Err( format!( "The sidecar exceeds {LINES_MAX} lines." ) ); }
-        if text.chars().count() > TEXT_MAX { return Err( format!( "A lyric line exceeds {TEXT_MAX} characters. Add line breaks." ) ); }
-        lines.push( line( text ) );
+        for line in lrc_lines( text ).unwrap_or_else( || vec![ line( text ) ] ) {
+            if lines.len() == LINES_MAX { return Err( format!( "The sidecar exceeds {LINES_MAX} lines." ) ); }
+            if line.text.chars().count() > TEXT_MAX { return Err( format!( "A lyric line exceeds {TEXT_MAX} characters. Add line breaks." ) ); }
+            lines.push( line );
+        }
     }
     Ok( lines )
 }
@@ -111,11 +164,17 @@ pub fn load( track: &NowPlaying, mut read: impl FnMut( ReadRequest ) -> Result<F
     let Some( location ) = track.location.as_deref() else {
         return unavailable( title, "Track location unavailable", "Allow file reading for Lyrics, then play a local audio file.", None );
     };
-    let path = match sidecar_path( location ) {
-        Ok( path ) => path,
+    let ( lrc, txt ) = match sidecar_paths( location ) {
+        Ok( paths ) => paths,
         Err( why ) => return unavailable( title, "No local sidecar", &why, None ),
     };
-    let data = match read( ReadRequest { path: path.clone(), offset: 0, length: ( MAX_BYTES + 1 ) as u32 } ) {
+    let lrc_data = read( ReadRequest { path: lrc.clone(), offset: 0, length: ( MAX_BYTES + 1 ) as u32 } );
+    let ( path, data ) = match lrc_data {
+        Ok( data ) if data.error.as_deref().is_some_and( is_missing ) => ( txt.clone(), read( ReadRequest { path: txt, offset: 0, length: ( MAX_BYTES + 1 ) as u32 } ) ),
+        Err( why ) if is_missing( &why ) => ( txt.clone(), read( ReadRequest { path: txt, offset: 0, length: ( MAX_BYTES + 1 ) as u32 } ) ),
+        data => ( lrc, data ),
+    };
+    let data = match data {
         Ok( data ) => data,
         Err( why ) => return read_error( title, &path, &why ),
     };

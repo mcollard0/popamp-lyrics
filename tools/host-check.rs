@@ -36,12 +36,13 @@ fn main() {
     let state = temp.join( "state.json" );
     let ( plugin, listener, rx ) = start( &runtime, vec![ music.clone(), PathBuf::from( "/home/michael/Music" ) ], &state, true );
     let audio = music.join( "sp ace.é.mp3" );
-    let sidecar = audio.with_extension( "txt" );
-    std::fs::write( &sidecar, "\u{feff}first\r\n\r\nlast\r\n" ).unwrap();
+    let sidecar = audio.with_extension( "lrc" );
+    std::fs::write( &sidecar, "\u{feff}[00:01.200]first\r\n\r\n[00:03]last\r\n" ).unwrap();
     track( &listener, &audio, 1 );
     let p = receive( &rx );
     assert_eq!( p.lines[ "lyrics" ].iter().map( |l| l.text.as_str() ).collect::<Vec<_>>(), [ "first", "", "last" ] );
-    println!( "PASS: actual WASM sidecar read, Unicode/spaces/BOM/CRLF and stanza preservation" );
+    assert_eq!( p.lines[ "lyrics" ].iter().map( |l| l.at_ms ).collect::<Vec<_>>(), [ Some( 1_200 ), None, Some( 3_000 ) ] );
+    println!( "PASS: actual WASM LRC priority read, Unicode/spaces/BOM/CRLF, timed LRC and stanza preservation" );
     listener.state( PlayState::Paused );
     assert_eq!( receive( &rx ).lines[ "lyrics" ], p.lines[ "lyrics" ] );
     std::fs::write( &sidecar, "edited" ).unwrap();
@@ -53,6 +54,12 @@ fn main() {
     assert_eq!( receive( &rx ).texts[ "status" ], "No song playing" );
     listener.command( "reload" );
     assert_eq!( receive( &rx ).texts[ "status" ], "No song playing" );
+    let fallback = music.join( "fallback.mp3" );
+    std::fs::write( fallback.with_extension( "txt" ), "[00:02]TXT fallback" ).unwrap();
+    track( &listener, &fallback, 7 );
+    let fallback = receive( &rx );
+    assert_eq!( fallback.lines[ "lyrics" ][ 0 ].text, "TXT fallback" );
+    assert_eq!( fallback.lines[ "lyrics" ][ 0 ].at_ms, Some( 2_000 ) );
     println!( "PASS: pause, Reload via on_command, stop and stopped Reload" );
     for ( name, bytes, status ) in [
         ( "empty", Vec::new(), "No Lyrics Found" ),

@@ -27,4 +27,4 @@ type = "lines"
 edges = [ 4, 43, "end-3", "end-3" ]
 lines = "plugin:lyrics"
 align = "left"
-follow = false
+follow = true
